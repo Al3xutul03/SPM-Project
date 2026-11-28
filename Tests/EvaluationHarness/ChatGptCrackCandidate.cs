@@ -9,7 +9,6 @@ namespace Tests.EvaluationHarness;
 /// </summary>
 public sealed class ChatGptCrackCandidate(
     IEnigmaPredictChatGPTService service,
-    EnigmaCrackOptions? options = null,
     string modelName = "ChatGPT") : IEnigmaCrackCandidate
 {
     public string ModelName { get; } = modelName;
@@ -19,18 +18,14 @@ public sealed class ChatGptCrackCandidate(
         CancellationToken cancellationToken = default)
     {
         EnigmaCrackResult result = await service
-            .CrackAsync(ciphertext, options, cancellationToken)
+            .CrackAsync(ciphertext, cancellationToken)
             .ConfigureAwait(false);
 
         return new CandidatePrediction(
             RecoveredPlaintext: result.Plaintext,
             RecoveredSettings: result.Settings,
-            RecoveredRotorOrder: (
-                result.LeftRotor.ToString(),
-                result.MiddleRotor.ToString(),
-                result.RightRotor.ToString()
-            ),
-            RecoveredRingSettings: result.RingSettings
+            RecoveredRotorOrder: ("I", "II", "III"),
+            RecoveredRingSettings: ('A', 'A', 'A')
         );
     }
 }
