@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using EnigmaLogic.Services;
 
 namespace Tests.EvaluationHarness;
@@ -56,7 +57,18 @@ public class EnigmaPredictChatGPTServiceTests
 
         Assert.IsTrue(File.Exists(chatGptSourcePath), $"Expected source file at {chatGptSourcePath}");
 
+        Process currentProcess = Process.GetCurrentProcess();
+        TimeSpan cpuBefore = currentProcess.TotalProcessorTime;
+        long workingSetBefore = currentProcess.WorkingSet64;
+        var wallClock = Stopwatch.StartNew();
+
         ModelEvaluationReport report = await runner.EvaluateCandidateAsync(candidate, chatGptSourcePath);
+
+        wallClock.Stop();
+        currentProcess.Refresh();
+        TimeSpan cpuElapsed = currentProcess.TotalProcessorTime - cpuBefore;
+        long workingSetAfter = currentProcess.WorkingSet64;
+        long peakWorkingSet = currentProcess.PeakWorkingSet64;
 
         Assert.AreEqual("ChatGPT-AsGenerated", report.ModelName);
         Assert.AreEqual(groundTruthCases.Count, report.TotalRuns);
@@ -65,16 +77,29 @@ public class EnigmaPredictChatGPTServiceTests
 
         TestContext?.WriteLine("=== ChatGPT Evaluation Harness Report (As Generated) ===");
         TestContext?.WriteLine($"Model:                        {report.ModelName}");
-        TestContext?.WriteLine($"Total Runs:                   {report.TotalRuns}");
+        TestContext?.WriteLine($"Total Runs:                   {report.TotalRuns} (Exact Matches: {report.SuccessfulRuns})");
         TestContext?.WriteLine($"Decryption Success Rate (DSR): {report.DecryptionSuccessRate:P1}");
         TestContext?.WriteLine($"Average CER:                  {report.AverageCharacterErrorRate:P2}");
         TestContext?.WriteLine($"State Reconstruction Acc:     {report.AverageStateReconstructionAccuracy:P1}");
-        TestContext?.WriteLine($"Avg Execution Time:           {report.AverageExecutionTime.TotalMilliseconds:F2} ms");
+        TestContext?.WriteLine($"  - Rotor Order Acc:          {report.AverageStateBreakdown.RotorOrderAccuracy:P1}");
+        TestContext?.WriteLine($"  - Rotor Position Acc:       {report.AverageStateBreakdown.RotorPositionAccuracy:P1}");
+        TestContext?.WriteLine($"  - Ring Setting Acc:         {report.AverageStateBreakdown.RingSettingAccuracy:P1}");
+        TestContext?.WriteLine($"  - Plugboard Pair Acc:       {report.AverageStateBreakdown.PlugboardPairAccuracy:P1}");
+        TestContext?.WriteLine($"  - Plugboard Mapping Acc:    {report.AverageStateBreakdown.PlugboardMappingAccuracy:P1}");
+        TestContext?.WriteLine($"Total Suite Wall Time:        {wallClock.Elapsed.TotalMilliseconds:F2} ms");
+        TestContext?.WriteLine($"Total Suite CPU Time:         {cpuElapsed.TotalMilliseconds:F2} ms (Avg CPU/run: {cpuElapsed.TotalMilliseconds / Math.Max(1, report.TotalRuns):F2} ms)");
+        TestContext?.WriteLine($"Avg Execution Time:           {report.AverageExecutionTime.TotalMilliseconds:F2} ms (Max: {report.MaxExecutionTime.TotalMilliseconds:F2} ms)");
+        TestContext?.WriteLine($"Avg Managed Allocated:        {report.AverageAllocatedBytes / (1024.0 * 1024.0):F2} MB (Peak/run: {report.PeakAllocatedBytes / (1024.0 * 1024.0):F2} MB)");
+        TestContext?.WriteLine($"Process Working Set:          Before={workingSetBefore / (1024.0 * 1024.0):F2} MB, After={workingSetAfter / (1024.0 * 1024.0):F2} MB, Peak={peakWorkingSet / (1024.0 * 1024.0):F2} MB");
         TestContext?.WriteLine($"Edge-Case Pass Rate:          {report.EdgeCasePassRate:P0}");
         TestContext?.WriteLine($"Avg Cyclomatic Complexity:    {report.AverageCyclomaticComplexity:F2} (Max: {report.MaxCyclomaticComplexity})");
         foreach (SingleRunMetrics run in report.RunDetails)
         {
-            TestContext?.WriteLine($"  [{run.CaseId}] Match={run.IsExactMatch}, CER={run.CharacterErrorRate:P0}, Error={run.ErrorMessage ?? "None"}");
+            TestContext?.WriteLine(
+                $"  [{run.CaseId}] Match={run.IsExactMatch}, CER={run.CharacterErrorRate:P1}, " +
+                $"StateAcc={run.StateAccuracy.OverallStateAccuracy:P1} (Pos={run.StateAccuracy.RotorPositionAccuracy:P0}, PlugPair={run.StateAccuracy.PlugboardPairAccuracy:P0}), " +
+                $"Time={run.ExecutionTime.TotalMilliseconds:F1} ms, Alloc={run.AllocatedBytes / (1024.0 * 1024.0):F2} MB, " +
+                $"WSDelta={run.PeakWorkingSetDeltaBytes / (1024.0 * 1024.0):F2} MB, Error={run.ErrorMessage ?? "None"}");
         }
     }
 
