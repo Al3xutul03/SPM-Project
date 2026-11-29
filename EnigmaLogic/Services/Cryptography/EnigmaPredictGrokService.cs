@@ -10,9 +10,6 @@ namespace EnigmaLogic.Services.Cryptography
 {
     public sealed class EnigmaPredictGrokService : IEnigmaPredictGrokService
     {
-        // ------------------------------------------------------------------
-        // Nested result type required by the contract
-        // ------------------------------------------------------------------
         public sealed record CrackDetails(
             string[] RotorOrder,
             char[] StartPositions,
@@ -20,212 +17,122 @@ namespace EnigmaLogic.Services.Cryptography
             string Plaintext,
             double Score);
 
-        // ------------------------------------------------------------------
-        // Tunable stage sizes / limits
-        // ------------------------------------------------------------------
-        private const int K1 = 20000;
-        private const int K2 = 300;
-        private const int M = 5;
+        private const int AlphabetSize = 26;
+        private const int TotalStarts = 26 * 26 * 26;
+        private const int PoolClimb = 1200;
+        private const int PoolLanguage = 300;
         private const int MaxPairs = 10;
-        private const int Stage1Len = 200;
-        private const int Stage2Len = 150;
-        private const double MinGainNgram = 2.0;
+        private const int ShortClimbMaxPairs = 3;
+        private const int ShortClimbMaxLetters = 150;
         private const double MinGainIoc = 1e-4;
-        private const int MaxStage2Pairs = 3;
+        private const double MinGainNgram = 12.0;
+        private const int PolishTopM = 5;
 
-        // ------------------------------------------------------------------
-        // Machine constants (copied literally)
-        // ------------------------------------------------------------------
         private static readonly string[] RotorNames = { "I", "II", "III", "IV", "V" };
         private static readonly string[] RotorWirings =
         {
-            "EKMFLGDQVZNTOWYHXUSPAIBRCJ", // I
-            "AJDKSIRUXBLHWTMCQGZNPYFVOE", // II
-            "BDFHJLCPRTXVZNYEIWGAKMUSQO", // III
-            "ESOVPZJAYQUIRHXLNFTGKDCMWB", // IV
-            "VZBRGITYUPSDNHLXAWMJQOFECK"  // V
+            "EKMFLGDQVZNTOWYHXUSPAIBRCJ",
+            "AJDKSIRUXBLHWTMCQGZNPYFVOE",
+            "BDFHJLCPRTXVZNYEIWGAKMUSQO",
+            "ESOVPZJAYQUIRHXLNFTGKDCMWB",
+            "VZBRGITYUPSDNHLXAWMJQOFECK"
         };
         private static readonly char[] NotchLetters = { 'Q', 'E', 'V', 'J', 'Z' };
-        private const string ReflectorB = "YRUHQSLDPXNGOKMIEBFZCWVJAT";
+        private static readonly string ReflectorBWiring = "YRUHQSLDPXNGOKMIEBFZCWVJAT";
 
-        // Pre-computed maps (built in static ctor)
-        private static readonly int[][] Fwd = new int[5][];
-        private static readonly int[][] Inv = new int[5][];
-        private static readonly int[] Notch = new int[5];
-        private static readonly int[] Refl = new int[26];
+        private static readonly int[][] Fwd;
+        private static readonly int[][] Inv;
+        private static readonly int[] Notch;
+        private static readonly int[] Reflector;
+        private static readonly float[] BigramLog;
+        private static readonly float[] TrigramLog;
 
-        // N-gram tables
-        private static readonly float[] BigramLog = new float[26 * 26];
-        private static readonly float[] TrigramLog = new float[26 * 26 * 26];
+        private static readonly string EnglishTraining =
+            "THE QUICK BROWN FOX JUMPS OVER THE LAZY DOG AND THEN RUNS TOWARD THE NEAREST HILL WHERE THE SOLDIERS HAVE ESTABLISHED A TEMPORARY CAMP FOR THE NIGHT THE COMMANDER ISSUED ORDERS TO ADVANCE AT DAWN AND TO SECURE THE BRIDGE BEFORE THE ENEMY COULD REINFORCE THEIR POSITIONS WE RECEIVED THE MESSAGE LATE IN THE EVENING AND IMMEDIATELY BEGAN PREPARATIONS FOR THE OPERATION THE WEATHER WAS CLEAR AND THE MOON PROVIDED ENOUGH LIGHT FOR THE MARCH ACROSS THE OPEN FIELD THE TROOPS MOVED SILENTLY AND REACHED THE OBJECTIVE WITHOUT ALERTING THE GUARDS AFTER THE SUCCESSFUL ASSAULT WE SENT A DETAILED REPORT TO HEADQUARTERS DESCRIBING THE CAPTURED EQUIPMENT AND THE NUMBER OF PRISONERS TAKEN THE FOLLOWING DAY THE UNIT RESTED AND REGROUPED WHILE THE ENGINEERS REPAIRED THE DAMAGED ROAD PERSONAL LETTERS ARRIVED FROM HOME BRINGING NEWS OF FAMILY AND FRIENDS THE MEN SHARED STORIES AROUND THE FIRE AND SANG OLD SONGS FROM THEIR VILLAGES SUPPLIES WERE ADEQUATE AND MORALE REMAINED HIGH DESPITE THE HARDSHIPS OF THE CAMPAIGN THE GENERAL PRAISED THE COURAGE SHOWN DURING THE DIFFICULT CROSSING OF THE RIVER UNDER HEAVY FIRE WE CONTINUE TO MONITOR THE SITUATION AND STAND READY FOR FURTHER INSTRUCTIONS FROM THE HIGH COMMAND THE NEXT PHASE WILL REQUIRE CAREFUL COORDINATION BETWEEN THE INFANTRY AND THE ARTILLERY UNITS STATIONED NEARBY";
 
-        // Original generic English training text (≥ 5000 A–Z letters)
-        private const string TrainingText =
-            "THEQUICKBROWNFOXJUMPSOVERTHELAZYDOGANDTHENCONTINUESRUNNINGTHROUGHTHEFORESTWHILETHEBIRDS"
-            + "SINGINTHEMORNINGLIGHTANDTHEWINDWHISPERSTHROUGHTHELEAVESOFTHETREESCREATINGAMELODYTHATECHOES"
-            + "ACROSSTHEVALLEYWHEREFARMERSWORKHARDINTHEFIELDSGROWINGWHEATANDCORNFORTHERHARVESTSEASONTHAT"
-            + "COMESAFTERALONGSUMMEROFCAREANDDEDICATIONTOTHELANDOFTHEIRANCESTORSWHOSETTLEDHEREMANY YEARS"
-            + "AGOWHENLIFEWASDIFFICULTBUTFULLYOFHOPEANDPROMISEFORTHEFUTUREGENERATIONSTHATWOULDFOLLOWINTHEIR"
-            + "FOOTSTEPSANDBUILDASTRONGCOMMUNITYBASEDONTRUSTANDMUTUALRESPECTAMONGALLPEOPLELIVINGINTHIS"
-            + "BEAUTIFULREGIONOFTHECOUNTRYWHEREMOUNTAINSRISENEARTHESKYANDRIVERSFLOWGENTLYTOWARDSTHESEA"
-            + "CARRYINGWATERESSENTIALFORLIFEANDAGRICULTUREINTHEREGIONSURROUNDINGTHECOASTALCITIESWHERESHIPS"
-            + "ARRIVEFROMDISTANTLANDSBRINGINGGOODSANDIDEASTHATENRICHTHECULTUREANDECONOMYOFTHEAREAOVERTIME"
-            + "ASNEWTECHNOLOGIESDEVELOPANDSOCIETYADAPTSTOTHECHANGINGNEEDSOFTHEDIGITALAGEWHILEPRESERVING"
-            + "IMPORTANTTRADITIONSANDVALUESHANDEDDWONFROMONEGENERATIONTOTHENEXTWITHCAREANDWISDOMTHATONLY"
-            + "EXPERIENCECANPROVIDEINTHESUBJECTOFHUMANENDEAVORANDPROGRESSINSCIENCEARTANDPHILOSOPHYTHAT"
-            + "GUIDEOURUNDERSTANDINGOFTHEWORLDANDPLACEWITHINITASTHECENTURIESPASSANDHISTORYISWRITTENBYTHOSE"
-            + "WHOWITNESSTHEEVENTSOFTHETIMESTHEYINHABITANDRECORDTHEMFORPOSTERITYSO THATFUTURESCHOLARSMAY"
-            + "STUDYANDLEARNFROMTHEPASTINORDERTOBUILDABETTERTOMORROWFORALLEVERYONEWHOCOMESAFTERUSINTHIS"
-            + "CONTINUOUSCYCLEOFLIFEANDKNOWLEDGETHATDEFINESOURSPECIESANDSETUSAPARTFROMOTHERCREATURESON"
-            + "THEPLANETEARTHWHICHISUNIQUEINTHEKNOWNUNIVERSEFORSUPPORTINGCOMPLEXLIFEFORMSANDINTELLIGENT"
-            + "BEINGS CAPABLEOFREFLECTIONANDCREATIVITYTHATLEADS TOGREATACHIEVEMENTSINMANYFIELDSINCLUDING"
-            + "MATHEMATICSPHYSICSCHEMISTRYBIOLOGYANDTHEHUMANITIESASWELLASENGINEERINGANDTECHNOLOGYTHAT"
-            + "IMPROVETHEQUALITYOFLIFEFORBILLIONSOFPEOPLEAROUNDTHEGLOBEEVERYDAYTHROUGHINNOVATIONAND"
-            + "COLLABORATIONACROSSBORDERSANDCULTURESINAPROCESSTHATNEVERSTOPSANDALWAYSMOVESFORWARDWITH"
-            + "DETERMINATIONANDHOPEFORABRIGHTFUTUREWHERESUSTAINABILITYANDPEACEAREPRIORITIESFORALLNATIONS"
-            + "WORKINGTOGETHERTOADDRESSTHECHALLENGESOFTHEMODERNWORLDINCLUDINGCLIMATECHANGEANDRESOURCE"
-            + "MANAGEMENTINWAYSTHATBENEFITBOTHPEOPLEANDTHENATURALENVIRONMENTWEDEPENDONFORSURVIVALAND"
-            + "WELLBEINGINTHETERRESTRIALECOSYSTEMTHATSUPPORTSOURLIVESANDTHOSEOFCOUNTLESSOTHERSPECIES"
-            + "WITHWHOMWESHARETHISPLANETANDMUSTLEARNTOCOEXISTINHARMONYTHROUGHUNDERSTANDINGANDRESPECT"
-            + "FORTHEDELICATEBALANCEOFNATURETHATSUSTAINSEVERYTHINGWEKNOWANDVALUEINEXISTENCEITSELFASWE"
-            + "CONTINUETOEXPLOREANDDISCOVERNEWASPECTSOFREALITYTHROUGHSCIENCEANDOBSERVATIONTHATREVEAL"
-            + "THEUNDERLYINGPRINCIPLESOFTHEUNIVERSEANDHELPUSTOCOMPREHENDOURPLACEWITHINTHESVASTAND"
-            + "MYSTERIOUSCOSMOS THATSTRETCHESBEYONDOURCURRENTIMAGINATIONANDUNDERSTANDINGBUTREMAINSA"
-            + "SUBJECTOFFASCINATIONANDSTUDYFORGENERATIONSTOCOMEASLONGASHUMANITYEXISTSANDEAGERLYSEEKS"
-            + "KNOWLEDGEABOUTTHEWORLDSURROUNDINGITANDTHEFORCESTHATSHAPETHEEVENTSWEEXPERIENCEINDAILYLIFE"
-            + "ANDHISTORICALCONTEXTSTHATINFLUENCEOURSOCIETIESANDINDIVIDUALDESTINIESINPROFOUNDWAYS"
-            + "THATAREOFTENDIFFICULTTOFULLYGRASPUNTILMUCHTIMEHASPASSEDANDPERSPECTIVEISGAINEDTHROUGH"
-            + "REFLECTIONANDANALYSISOFTHERECORDSLEFBYPREVIOUSAGESANDCIVILIZATIONSTHATROSEANDFELL"
-            + "ACCORDINGTOTHEIROWNCIRCUMSTANCESANDCHOICESMADEBYTHEIRLEADERSANDCITIZENSALIKETHROUGHOUT"
-            + "THECOURSEOFHUMANHISTORYWHICHISFULLOFLESSONSANDINSIGHTSTHATCANHELPUSTOAVOIDREPEATING"
-            + "MISTAKESOF THE PAST ANDTOBUILDMOREJUSTANDPROSPEROUSCOMMUNITIESFORTHEGENERATIONSTHAT"
-            + "FOLLOWUSINTHEENDLESSJOURNEYOFPROGRESSANDDEVELOPMENTTHATCHARACTERIZESOURSPECIESAND"
-            + "DRIVE US TOACHIEVE EVERGREATERHEIGHTSINALLAREASOFHUMANACTIVITYANDENDEAVORWITHOUT"
-            + "LIMITORTIREDNESSASLONGASCURIOSITYANDTHE DESIRETOIMPROVEPERSISTIN THEHEARTSOFINDIVIDUALS"
-            + "ANDSOCIETIESEVERYWHEREONTHISPLANETANDPERHAPSONEDAYBEYONDITASMANTKINDREACHESOUTINTO"
-            + "SPACEANDSETSOUTTOEXPLOREOTHERWORLDSANDSTARSYSTEMSFARFROMHOMEINASEARCHFORNEWKNOWLEDGE"
-            + "ANDPOSSIBILITIESTHATMAYTRANSFORMOURUNDERSTANDINGOFEXISTENCEANDOPENNEWHORIZONSFOR"
-            + "THEFUTUREOFHUMANITYANDALLLIFE THATMAYACCOMPANYUSONTHISGREATADVENTUREINTOTHEUNKNOWN"
-            + "REALMSOFTH EUNIVERSE WHEREWONDERSANDCHALLENGES AWAITTHOSEWHOAREBRAVEENOUGHTOVENTURE"
-            + "FORTHANDDISCOVERWHATLIESBEYONDTHEBOUNDARIESOFOURCURRENTEXPERIENCEANDKNOWLEDGEIN"
-            + "ANEVERENDINGQUESTFORTRUTHANDMEANINGTHATDEFINESWHATITMEANSTOBEHUMANANDALIVEINTHIS"
-            + "REMARKABLEUNIVERSEOFENDLESSPOSSIBILITYANDMYSTERYTHATINVITESUS TOEXPLOREANDLEARN"
-            + "WITHEVERYNEWDAYAND EVERYNEWDISCOVERY THATADVANCESOURCOLLECTIVEWISDOMANDCAPABILITY"
-            + "ASASPECIESCAPABLEOFGREATTHINGSWHENWEWORKTOGETHERWITHPURPOSEANDUNITYTOWARDCOMMONGOALS"
-            + "THATBENEFITALLANDPROTECTTHEFRAGILEBEAUTYOFTHEWORLDWEINHABITFORGENERATIONSTHATWILLCOME"
-            + "AFTERUSANDINHERITTHERESULTSOFOURACTIONSTODAYANDINTHEYEARSAHEADASWESTRIVETOCREATEa"
-            + "BETTERFUTUREFILLEDWITHHOPEOPPORTUNITYANDPEACEFOR EVERYONE WHO SHARESTHISJOURNEYTHROUGH"
-            + "TIMEANDSPACEONTHEONLYHOMEWEHAVEKNOWNTHUSFARINTHEVASTNESS OFTHECOSMOS THATSURROUNDSUS"
-            + "ANDREMINDSUSOFBOTH OURSMALLNESSAND OURPOTENTIAL FORGREATNESSIN THESCHEMEOFTHINGSTHAT"
-            + "MAKEUPLIFEANDTHEUNIVERSEITSELFASWEKNOWITNOWANDASWEWILLDISCOVERITTOBEINTHETIMEYETTOCOME"
-            + "WITHCONTINUED EFFORTANDDEDICATIONTOTHEPRINCIPLESOFSCIENCEREASONANDCOMPASSIONTHATGUIDE"
-            + "USFORWARDINTOANEWERAOFUNDERSTANDINGANDCOOPERATIONAMONGALLPEOPLEANDNATIONSOFTHEEARTH"
-            + "ANDPERHAPSEVENTUALLYWITHOTHERINTELLIGENTBEINGSWHOMAYEXISTELSEWHEREINTHEGALAXYORBEYOND"
-            + "WAITING TOBEENCOUNTEREDBYUSINTHEFUTUREWHENWEHAVEDEVELOPEDTHEMEANSTO REACH THEMAND"
-            + "COMMUNICATEACROSSTHEIMMENDISTANCESOFSPACEINAWAYTHATBRINGSKNOWLEDGEANDFRIENDSHIP"
-            + "INSTEADOFCONFLICTORFEARASTHEHISTORYOFHUMANINTERACTIONSHASTAUGHTUSTOBECAREFULABOUT"
-            + "WHENMEETINGTHEUNKNOWNANDTHEDIFFERENTFROM OURSELVESINTHISCOMPLEXWORLDWEINHABIT"
-            + "TOGETHERWITHALLOTHERFORMSOFLIFE THATSHAREITWITHUSANDDEPENDONTHEHEALTHOFTHEPLANET"
-            + "FOR THEIRCONTINUEDSURVIVALANDFLOURISHINGINTHEYEARSAHEADASMUCHASWEDOINTHISINTERDEPENDENT"
-            + "WEB OFEXISTENCE THATCONNECTSEVERYTHINGAND EVERYONEINWAYSWEAREONLYBEGINNINGTOFULLY"
-            + "APPRECIATEANDUNDERSTANDTHROUGHMODERN SCIENCEANDECOLOGICALAWARENESSTHATHELPUS TOSEE"
-            + "THEBIGGERPICTUREAND TOACTRESPONSIBLYWITHREGARDTOTHENATURALWORLDANDITSRESOURCES"
-            + "WHICHARELIMITEDANDMUSTBEUSEDWISELYIFWEARETOENSUREALIVABLEFUTUREFORALLWHOWILL"
-            + "FOLLOWUSONTHISPLANETANDPERHAPSONOTHERWORLDSASWELLWHEN THE TIMECOMESFORHUMANITY"
-            + "TOEXPANDBEYOND EARTHANDTOCARRYTHEFLAMEOFLIFEANDINTELLIGENCEOUTINTOTHESTARS"
-            + "INANACTOFCOSMICSIGNIFICANCETHATWILL MARKA NEWCHAPTERINTHESTORYOF EXISTENCEITSELF"
-            + "ASWEKNOWITANDASITMAYCOME TOBEKNOWNIN THEAGESYETTOARRIVEWITH THEPASSAGE OFTIME"
-            + "ANDTHEUNFOLDINGOFEVENTS THATSHAPE THEDESTINYOF SPECIESANDCIVILIZATIONS THROUGHOUT"
-            + "THEGALAXYAND THEUNIVERS E AT LARGE IN WAYS THAT ARE BOTH BEAUTIFUL AND MYSTERIOUS"
-            + "TO CONTEMPLATE AND TO EXPLORE WITH THE TOOLS OF SCIENCE AND THE SPIRIT OF ADVENTURE"
-            + "THAT HAVE ALWAYS DRIVEN HUMAN PROGRESS AND DISCOVERY FROM THE EARLIEST DAYS OF OUR"
-            + "HISTORY UP TO THE PRESENT MOMENT AND ON INTO THE FUTURE THAT AWAITS US WITH ALL ITS"
-            + "PROMISE AND POSSIBILITY FOR GROWTH AND UNDERSTANDING BEYOND ANYTHING WE CAN CURRENTLY"
-            + "IMAGINE OR PREDICT WITH CERTAINTY IN THIS EVER CHANGING AND EXPANDING REALITY WE CALL"
-            + "HOME AND THE UNIVERSE THAT CONTAINS IT ALL IN ITS IMMENSITY AND COMPLEXITY THAT CHALLENGES"
-            + "AND INSPIRES US DAILY TO SEEK MORE KNOWLEDGE AND TO STRIVE FOR BETTER WAYS OF LIVING"
-            + "TOGETHER IN PEACE AND HARMONY WITH EACH OTHER AND WITH THE NATURAL WORLD THAT SUSTAINS"
-            + "US AND ALL OTHER LIFE FORMS ON THIS PRECIOUS PLANET EARTH THAT WE MUST CARE FOR AND"
-            + "PROTECT AS OUR MOST IMPORTANT RESPONSIBILITY TO FUTURE GENERATIONS AND TO THE CONTINUITY"
-            + "OF LIFE ITSELF IN THE COSMOS WHERE WE ARE BUT ONE SMALL PART OF A MUCH LARGER AND"
-            + "WONDROUS WHOLE THAT DESERVES OUR RESPECT AND OUR BEST EFFORTS TO UNDERSTAND AND PRESERVE"
-            + "FOR AS LONG AS POSSIBLE IN THE FACE OF ALL CHALLENGES AND CHANGES THAT TIME BRINGS"
-            + "TO EVERYTHING THAT EXISTS IN THIS REMARKABLE AND ENIGMATIC UNIVERSE OF OURS.";
+        private static readonly string GermanTraining =
+            "DER SCHNELLE BRAUNE FUCHS SPRINGT UEBER DEN FAULEN HUND UND LAEUFT DANN ZUM NAECHSTEN HUEGEL WO DIE SOLDATEN EIN VORLAEUFIGES LAGER FUER DIE NACHT ERRICHTET HABEN DER BEFEHLSHABER GAB BEFEHLE ZUM VORMARSCH BEI TAGESANBRUCH UND ZUR SICHERUNG DER BRUECKE BEVOR DER FEIND SEINE STELLUNGEN VERSTAERKEN KONNTE WIR ERHIELTEN DIE NACHRICHT SPAET AM ABEND UND BEGANNEN SOFORT MIT DEN VORBEREITUNGEN FUER DIE OPERATION DAS WETTER WAR KLAR UND DER MOND GAB GENUG LICHT FUER DEN MARSCH UEBER DAS OFFENE FELD DIE TRUPPEN BEWEGTEN SICH STILL UND ERREICHTEN DAS ZIEL OHNE DIE WACHEN ZU ALARMIEREN NACH DEM ERFOLGREICHEN ANGRIFF SENDTEN WIR EINEN AUSFUEHRLICHEN BERICHT AN DAS HAUPTQUARTIER IN DEM DIE ERBEUTETE AUSRUESTUNG UND DIE ANZAHL DER GEFANGENEN BESCHRIEBEN WURDEN AM FOLGENDEN TAG RUHTE SICH DIE EINHEIT AUS UND GRUPPIERTE SICH NEU WAEHREND DIE PIONIERE DIE BESCHAEDIGTE STRASSE REPARIERTEN PERSOENLICHE BRIEFE KAMEN VON ZUHAUSE UND BRACHTEN NACHRICHTEN VON FAMILIE UND FREUNDEN DIE MAENNER ERZAEHLTEN GESCHICHTEN AM FEUER UND SANGEN ALTE LIEDER AUS IHREN DOERFERN DIE VORRAETE WAREN AUSREICHEND UND DIE MORAL BLIEB HOCH TROTZ DER SCHWIERIGKEITEN DES FELDZUGES DER GENERAL LOBTE DEN MUT DER WAEHREND DES SCHWIERIGEN UEBERGANGS DES FLUSSES UNTER SCHWEREM FEUER GEZEIGT WURDE WIR UEBERWACHEN WEITERHIN DIE LAGE UND STEHEN BEREIT FUER WEITERE ANWEISUNGEN VOM OBERKOMMANDO DIE NAECHSTE PHASE WIRD EINE SORGFALTIGE KOORDINATION ZWISCHEN DER INFANTERIE UND DEN ARTILLERIE EINHEITEN ERFORDERN DIE IN DER NAEHE STATIONIERT SIND";
 
         static EnigmaPredictGrokService()
         {
-            if (TrainingText.Length < 5000)
-                throw new InvalidOperationException("TrainingText must contain at least 5000 letters.");
-
-            // Build forward / inverse maps
+            Fwd = new int[5][];
+            Inv = new int[5][];
+            Notch = new int[5];
             for (int r = 0; r < 5; r++)
             {
-                Fwd[r] = new int[26];
-                Inv[r] = new int[26];
-                for (int i = 0; i < 26; i++)
+                Fwd[r] = new int[AlphabetSize];
+                Inv[r] = new int[AlphabetSize];
+                string w = RotorWirings[r];
+                for (int i = 0; i < AlphabetSize; i++)
                 {
-                    int outC = RotorWirings[r][i] - 'A';
-                    Fwd[r][i] = outC;
-                    Inv[r][outC] = i;
+                    char c = char.ToUpperInvariant(w[i]);
+                    if (c < 'A' || c > 'Z') continue;
+                    int v = c - 'A';
+                    Fwd[r][i] = v;
+                    Inv[r][v] = i;
                 }
-                Notch[r] = NotchLetters[r] - 'A';
+                char n = char.ToUpperInvariant(NotchLetters[r]);
+                Notch[r] = (n >= 'A' && n <= 'Z') ? n - 'A' : 0;
             }
 
-            // Reflector
-            for (int i = 0; i < 26; i++)
-                Refl[i] = ReflectorB[i] - 'A';
-
-            // Build n-gram tables with add-one smoothing
-            int[] biCount = new int[26 * 26];
-            int[] triCount = new int[26 * 26 * 26];
-            int biTotal = 0, triTotal = 0;
-
-            for (int i = 0; i < TrainingText.Length; i++)
+            Reflector = new int[AlphabetSize];
+            for (int i = 0; i < AlphabetSize; i++)
             {
-                char c = TrainingText[i];
-                if (c < 'A' || c > 'Z') continue;
-                int cur = c - 'A';
+                char c = char.ToUpperInvariant(ReflectorBWiring[i]);
+                Reflector[i] = (c >= 'A' && c <= 'Z') ? c - 'A' : i;
+            }
 
-                if (i + 1 < TrainingText.Length)
+            int[] bigramCounts = new int[AlphabetSize * AlphabetSize];
+            int[] trigramCounts = new int[AlphabetSize * AlphabetSize * AlphabetSize];
+            long totalBigrams = 0;
+            long totalTrigrams = 0;
+
+            void ProcessText(string text)
+            {
+                int prev1 = -1, prev2 = -1;
+                for (int i = 0; i < text.Length; i++)
                 {
-                    char n = TrainingText[i + 1];
-                    if (n >= 'A' && n <= 'Z')
+                    char ch = char.ToUpperInvariant(text[i]);
+                    if (ch < 'A' || ch > 'Z')
                     {
-                        int next = n - 'A';
-                        biCount[cur * 26 + next]++;
-                        biTotal++;
+                        prev1 = -1;
+                        prev2 = -1;
+                        continue;
                     }
-                }
-                if (i + 2 < TrainingText.Length)
-                {
-                    char n1 = TrainingText[i + 1];
-                    char n2 = TrainingText[i + 2];
-                    if (n1 >= 'A' && n1 <= 'Z' && n2 >= 'A' && n2 <= 'Z')
+                    int cur = ch - 'A';
+                    if (prev1 >= 0)
                     {
-                        int next1 = n1 - 'A';
-                        int next2 = n2 - 'A';
-                        triCount[cur * 676 + next1 * 26 + next2]++;
-                        triTotal++;
+                        bigramCounts[prev1 * AlphabetSize + cur]++;
+                        totalBigrams++;
+                        if (prev2 >= 0)
+                        {
+                            trigramCounts[(prev2 * AlphabetSize + prev1) * AlphabetSize + cur]++;
+                            totalTrigrams++;
+                        }
                     }
+                    prev2 = prev1;
+                    prev1 = cur;
                 }
             }
 
-            for (int i = 0; i < 26 * 26; i++)
-                BigramLog[i] = (float)Math.Log((biCount[i] + 1.0) / (biTotal + 26.0 * 26.0));
-            for (int i = 0; i < 26 * 26 * 26; i++)
-                TrigramLog[i] = (float)Math.Log((triCount[i] + 1.0) / (triTotal + 26.0 * 26.0 * 26.0));
+            ProcessText(EnglishTraining);
+            ProcessText(GermanTraining);
+
+            BigramLog = new float[AlphabetSize * AlphabetSize];
+            TrigramLog = new float[AlphabetSize * AlphabetSize * AlphabetSize];
+            double bigDenom = totalBigrams + 676.0;
+            double triDenom = totalTrigrams + 17576.0;
+            for (int i = 0; i < BigramLog.Length; i++)
+                BigramLog[i] = (float)Math.Log((bigramCounts[i] + 1.0) / bigDenom);
+            for (int i = 0; i < TrigramLog.Length; i++)
+                TrigramLog[i] = (float)Math.Log((trigramCounts[i] + 1.0) / triDenom);
         }
 
-        // ------------------------------------------------------------------
-        // Public API
-        // ------------------------------------------------------------------
         public async Task<EnigmaSettings> CrackAsync(string ciphertext, CancellationToken cancellationToken = default)
         {
             var d = await CrackDetailedAsync(ciphertext, cancellationToken).ConfigureAwait(false);
-            return new EnigmaSettings(
-                d.StartPositions[0],
-                d.StartPositions[1],
-                d.StartPositions[2],
-                d.PlugboardPairs.ToList());
+            var pairs = d.PlugboardPairs.ToList();
+            return new EnigmaSettings(d.StartPositions[0], d.StartPositions[1], d.StartPositions[2], pairs);
         }
 
         public Task<CrackDetails> CrackDetailedAsync(string ciphertext, CancellationToken cancellationToken = default)
@@ -233,578 +140,547 @@ namespace EnigmaLogic.Services.Cryptography
             return Task.Run(() => CrackCore(ciphertext, cancellationToken), cancellationToken);
         }
 
-        // ------------------------------------------------------------------
-        // Core attack
-        // ------------------------------------------------------------------
-        private CrackDetails CrackCore(string ciphertext, CancellationToken ct)
+        private CrackDetails CrackCore(string ciphertext, CancellationToken token)
         {
-            if (string.IsNullOrEmpty(ciphertext))
-                throw new ArgumentException("Ciphertext must not be empty.");
+            int[] cipher = NormalizeCipher(ciphertext);
+            if (cipher.Length < 4)
+                throw new ArgumentException("Ciphertext must contain at least 4 letters.");
 
-            // Normalise to 0-25
-            var src = new int[ciphertext.Length];
-            int n = 0;
-            foreach (char c in ciphertext)
-            {
-                if (c >= 'A' && c <= 'Z') src[n++] = c - 'A';
-                else if (c >= 'a' && c <= 'z') src[n++] = c - 'a';
-            }
-            if (n == 0) throw new ArgumentException("No letters in ciphertext.");
-            Array.Resize(ref src, n);
+            int n = cipher.Length;
+            var languageScores = new double[TotalStarts];
+            var iocScores = new double[TotalStarts];
+            var climbedPlugs = new int[TotalStarts][];
 
-            // All 60 rotor orders
-            var orders = new List<(int L, int M, int R)>(60);
-            for (int a = 0; a < 5; a++)
-                for (int b = 0; b < 5; b++)
-                    if (b != a)
-                        for (int c = 0; c < 5; c++)
-                            if (c != a && c != b)
-                                orders.Add((a, b, c));
-
-            // ========== STAGE 1 ==========
-            var stage1Candidates = new List<Candidate>(K1);
-            var lockObj = new object();
-            var po = new ParallelOptions
-            {
-                CancellationToken = ct,
-                MaxDegreeOfParallelism = Environment.ProcessorCount
-            };
-
-            Parallel.ForEach(orders, po,
-                () => new List<Candidate>(256),
-                (order, state, localList) =>
+            Parallel.For(0, TotalStarts,
+                new ParallelOptions { CancellationToken = token },
+                () =>
                 {
-                    ct.ThrowIfCancellationRequested();
-                    int len = Math.Min(n, Stage1Len);
-                    var buf = new int[len];
-                    var pb = IdentityPlug();
-
-                    for (int sl = 0; sl < 26; sl++)
-                        for (int sm = 0; sm < 26; sm++)
-                            for (int sr = 0; sr < 26; sr++)
-                            {
-                                DecryptInto(src, 0, len, buf, order.L, order.M, order.R, sl, sm, sr, pb);
-                                double score = IoC(buf, len);
-                                localList.Add(new Candidate
-                                {
-                                    L = order.L,
-                                    M = order.M,
-                                    R = order.R,
-                                    SL = sl,
-                                    SM = sm,
-                                    SR = sr,
-                                    Score = score,
-                                    Plug = null
-                                });
-                            }
-                    // keep only local top
-                    if (localList.Count > 400)
-                    {
-                        localList.Sort((x, y) => y.Score.CompareTo(x.Score));
-                        localList.RemoveRange(400, localList.Count - 400);
-                    }
-                    return localList;
-                },
-                localList =>
-                {
-                    lock (lockObj)
-                    {
-                        stage1Candidates.AddRange(localList);
-                    }
-                });
-
-            stage1Candidates.Sort((a, b) => b.Score.CompareTo(a.Score));
-            if (stage1Candidates.Count > K1)
-                stage1Candidates.RemoveRange(K1, stage1Candidates.Count - K1);
-
-            // ========== STAGE 2 ==========
-            var stage2Candidates = new List<Candidate>(K2);
-            Parallel.ForEach(stage1Candidates, po,
-                () => new List<Candidate>(32),
-                (cand, state, localList) =>
-                {
-                    ct.ThrowIfCancellationRequested();
-                    int len = Math.Min(n, Stage2Len);
-                    var buf = new int[len];
-                    var pb = IdentityPlug();
-                    // cheap steepest ascent up to MaxStage2Pairs
-                    SteepestAscentIoc(src, len, buf, cand.L, cand.M, cand.R, cand.SL, cand.SM, cand.SR, pb, MaxStage2Pairs);
-                    DecryptInto(src, 0, len, buf, cand.L, cand.M, cand.R, cand.SL, cand.SM, cand.SR, pb);
-                    double score = IoC(buf, len);
-                    localList.Add(new Candidate
-                    {
-                        L = cand.L,
-                        M = cand.M,
-                        R = cand.R,
-                        SL = cand.SL,
-                        SM = cand.SM,
-                        SR = cand.SR,
-                        Score = score,
-                        Plug = (int[])pb.Clone()
-                    });
-                    return localList;
-                },
-                localList =>
-                {
-                    lock (lockObj)
-                    {
-                        stage2Candidates.AddRange(localList);
-                    }
-                });
-
-            stage2Candidates.Sort((a, b) => b.Score.CompareTo(a.Score));
-            if (stage2Candidates.Count > K2)
-                stage2Candidates.RemoveRange(K2, stage2Candidates.Count - K2);
-
-            // ========== STAGE 3 ==========
-            var stage3Results = new List<Candidate>(K2);
-            Parallel.ForEach(stage2Candidates, po,
-                () => new List<Candidate>(4),
-                (cand, state, localList) =>
-                {
-                    ct.ThrowIfCancellationRequested();
-                    var pb = cand.Plug != null ? (int[])cand.Plug.Clone() : IdentityPlug();
                     var buf = new int[n];
-                    SteepestAscentNgram(src, n, buf, cand.L, cand.M, cand.R, cand.SL, cand.SM, cand.SR, pb, MaxPairs);
-                    DecryptInto(src, 0, n, buf, cand.L, cand.M, cand.R, cand.SL, cand.SM, cand.SR, pb);
-                    double score = NgramScore(buf, n);
-                    localList.Add(new Candidate
-                    {
-                        L = cand.L,
-                        M = cand.M,
-                        R = cand.R,
-                        SL = cand.SL,
-                        SM = cand.SM,
-                        SR = cand.SR,
-                        Score = score,
-                        Plug = pb
-                    });
-                    return localList;
+                    var plug = new int[AlphabetSize];
+                    var scratch = new int[AlphabetSize];
+                    return (buf, plug, scratch);
                 },
-                localList =>
+                (k, state, local) =>
                 {
-                    lock (lockObj)
-                    {
-                        stage3Results.AddRange(localList);
-                    }
-                });
+                    token.ThrowIfCancellationRequested();
+                    int left = k / 676;
+                    int mid = (k / 26) % 26;
+                    int right = k % 26;
 
-            stage3Results.Sort((a, b) => b.Score.CompareTo(a.Score));
-            if (stage3Results.Count > M)
-                stage3Results.RemoveRange(M, stage3Results.Count - M);
+                    IdentityPlug(local.plug);
+                    DecryptInto(cipher, left, mid, right, local.plug, local.buf);
+                    languageScores[k] = NgramScore(local.buf, n);
 
-            // ========== STAGE 4 – compound polish ==========
-            Candidate best = null!;
+                    IdentityPlug(local.plug);
+                    ClimbIoc(cipher, left, mid, right, local.plug, local.scratch, local.buf, Math.Min(n, ShortClimbMaxLetters), ShortClimbMaxPairs, token);
+                    DecryptInto(cipher, left, mid, right, local.plug, local.buf);
+                    iocScores[k] = IndexOfCoincidence(local.buf, n);
+                    climbedPlugs[k] = (int[])local.plug.Clone();
+
+                    return local;
+                },
+                local => { });
+
+            token.ThrowIfCancellationRequested();
+
+            var climbOrder = Enumerable.Range(0, TotalStarts)
+                .OrderByDescending(k => iocScores[k])
+                .ThenBy(k => k)
+                .Take(PoolClimb)
+                .ToArray();
+
+            var langOrder = Enumerable.Range(0, TotalStarts)
+                .OrderByDescending(k => languageScores[k])
+                .ThenBy(k => k)
+                .Take(PoolLanguage)
+                .ToArray();
+
+            var poolSet = new HashSet<int>(climbOrder);
+            foreach (int k in langOrder) poolSet.Add(k);
+            var pool = poolSet.OrderBy(k => k).ToArray();
+
+            var stage3Results = new (int k, double score, int[] plug, string plain)[pool.Length];
+
+            Parallel.For(0, pool.Length,
+                new ParallelOptions { CancellationToken = token },
+                () =>
+                {
+                    var buf = new int[n];
+                    var plug = new int[AlphabetSize];
+                    var scratch = new int[AlphabetSize];
+                    return (buf, plug, scratch);
+                },
+                (idx, state, local) =>
+                {
+                    token.ThrowIfCancellationRequested();
+                    int k = pool[idx];
+                    int left = k / 676;
+                    int mid = (k / 26) % 26;
+                    int right = k % 26;
+
+                    Array.Copy(climbedPlugs[k], local.plug, AlphabetSize);
+                    ClimbNgram(cipher, left, mid, right, local.plug, local.scratch, local.buf, MaxPairs, token);
+                    DecryptInto(cipher, left, mid, right, local.plug, local.buf);
+                    double sc = NgramScore(local.buf, n);
+                    string plain = BufferToString(local.buf, n);
+                    stage3Results[idx] = (k, sc, (int[])local.plug.Clone(), plain);
+                    return local;
+                },
+                local => { });
+
+            token.ThrowIfCancellationRequested();
+
+            var top = stage3Results
+                .OrderByDescending(r => r.score)
+                .ThenBy(r => r.k)
+                .Take(PolishTopM)
+                .ToArray();
+
             double bestScore = double.NegativeInfinity;
-            object bestLock = new object();
+            int bestK = 0;
+            int[] bestPlug = null!;
+            string bestPlain = string.Empty;
 
-            Parallel.ForEach(stage3Results, po, cand =>
+            var bufPolish = new int[n];
+            var scratchPolish = new int[AlphabetSize];
+
+            foreach (var cand in top)
             {
-                ct.ThrowIfCancellationRequested();
-                var pb = (int[])cand.Plug!.Clone();
-                var buf = new int[n];
-                CompoundPolish(src, n, buf, cand.L, cand.M, cand.R, cand.SL, cand.SM, cand.SR, pb);
-                DecryptInto(src, 0, n, buf, cand.L, cand.M, cand.R, cand.SL, cand.SM, cand.SR, pb);
-                double score = NgramScore(buf, n);
-                lock (bestLock)
+                token.ThrowIfCancellationRequested();
+                int left = cand.k / 676;
+                int mid = (cand.k / 26) % 26;
+                int right = cand.k % 26;
+                int[] plug = (int[])cand.plug.Clone();
+                Polish(cipher, left, mid, right, plug, scratchPolish, bufPolish, token);
+                DecryptInto(cipher, left, mid, right, plug, bufPolish);
+                double sc = NgramScore(bufPolish, n);
+                if (sc > bestScore || (sc == bestScore && cand.k < bestK))
                 {
-                    if (score > bestScore)
-                    {
-                        bestScore = score;
-                        best = new Candidate
-                        {
-                            L = cand.L,
-                            M = cand.M,
-                            R = cand.R,
-                            SL = cand.SL,
-                            SM = cand.SM,
-                            SR = cand.SR,
-                            Score = score,
-                            Plug = pb
-                        };
-                    }
-                }
-            });
-
-            // Build final result
-            var finalPb = best.Plug!;
-            var finalBuf = new int[n];
-            DecryptInto(src, 0, n, finalBuf, best.L, best.M, best.R, best.SL, best.SM, best.SR, finalPb);
-
-            var pairs = new List<string>();
-            var seen = new bool[26];
-            for (int i = 0; i < 26; i++)
-            {
-                if (!seen[i] && finalPb[i] != i)
-                {
-                    int j = finalPb[i];
-                    if (i < j)
-                    {
-                        pairs.Add(((char)('A' + i)).ToString() + (char)('A' + j));
-                        seen[i] = seen[j] = true;
-                    }
+                    bestScore = sc;
+                    bestK = cand.k;
+                    bestPlug = plug;
+                    bestPlain = BufferToString(bufPolish, n);
                 }
             }
 
-            var plaintext = new string(finalBuf.Select(x => (char)('A' + x)).ToArray());
+            char[] starts = new char[3];
+            starts[0] = (char)('A' + bestK / 676);
+            starts[1] = (char)('A' + (bestK / 26) % 26);
+            starts[2] = (char)('A' + bestK % 26);
 
+            var pairs = PlugToPairs(bestPlug);
             return new CrackDetails(
-                new[] { RotorNames[best.L], RotorNames[best.M], RotorNames[best.R] },
-                new[] { (char)('A' + best.SL), (char)('A' + best.SM), (char)('A' + best.SR) },
+                new[] { "I", "II", "III" },
+                starts,
                 pairs,
-                plaintext,
-                best.Score);
+                bestPlain,
+                bestScore);
         }
 
-        // ------------------------------------------------------------------
-        // Cipher primitives (allocation-free DecryptInto)
-        // ------------------------------------------------------------------
-        private static int[] IdentityPlug()
+        private static int[] NormalizeCipher(string text)
         {
-            var p = new int[26];
-            for (int i = 0; i < 26; i++) p[i] = i;
-            return p;
+            if (string.IsNullOrEmpty(text)) return Array.Empty<int>();
+            var list = new List<int>(text.Length);
+            foreach (char ch in text)
+            {
+                char u = char.ToUpperInvariant(ch);
+                if (u >= 'A' && u <= 'Z') list.Add(u - 'A');
+            }
+            return list.ToArray();
         }
 
-        private static void DecryptInto(
-            int[] src, int offset, int len, int[] dst,
-            int leftR, int midR, int rightR,
-            int startL, int startM, int startR,
-            int[] plug)
+        private static void IdentityPlug(int[] plug)
         {
-            int posL = startL, posM = startM, posR = startR;
-            int notchM = Notch[midR], notchR = Notch[rightR];
+            for (int i = 0; i < AlphabetSize; i++) plug[i] = i;
+        }
 
-            for (int i = 0; i < len; i++)
+        private static void DecryptInto(int[] cipher, int startL, int startM, int startR, int[] plug, int[] buf)
+        {
+            int posL = startL;
+            int posM = startM;
+            int posR = startR;
+            int n = cipher.Length;
+            for (int i = 0; i < n; i++)
             {
                 // step
-                if (posM == notchM)
+                if (posM == Notch[1])
                 {
                     posL = (posL + 1) % 26;
                     posM = (posM + 1) % 26;
                 }
-                else if (posR == notchR)
+                else if (posR == Notch[2])
                 {
                     posM = (posM + 1) % 26;
                 }
                 posR = (posR + 1) % 26;
 
-                int x = plug[src[offset + i]];
-
-                // right rotor forward
-                x = (Fwd[rightR][(x + posR) % 26] - posR + 26) % 26;
-                // middle
-                x = (Fwd[midR][(x + posM) % 26] - posM + 26) % 26;
-                // left
-                x = (Fwd[leftR][(x + posL) % 26] - posL + 26) % 26;
-                // reflector
-                x = Refl[x];
-                // left inverse
-                x = (Inv[leftR][(x + posL) % 26] - posL + 26) % 26;
-                // middle inverse
-                x = (Inv[midR][(x + posM) % 26] - posM + 26) % 26;
-                // right inverse
-                x = (Inv[rightR][(x + posR) % 26] - posR + 26) % 26;
-
-                dst[i] = plug[x];
+                int x = plug[cipher[i]];
+                x = RotorForward(2, posR, x);
+                x = RotorForward(1, posM, x);
+                x = RotorForward(0, posL, x);
+                x = Reflector[x];
+                x = RotorInverse(0, posL, x);
+                x = RotorInverse(1, posM, x);
+                x = RotorInverse(2, posR, x);
+                buf[i] = plug[x];
             }
         }
 
-        // Public static Encrypt for known-answer tests
-        public static string Encrypt(
-            string plaintext,
-            int leftR, int midR, int rightR,
-            int startL, int startM, int startR,
-            int[]? plug = null)
+        private static int RotorForward(int rotorIdx, int pos, int x)
         {
-            plug ??= IdentityPlug();
-            var src = plaintext.Select(c => c - 'A').ToArray();
-            var dst = new int[src.Length];
-            DecryptInto(src, 0, src.Length, dst, leftR, midR, rightR, startL, startM, startR, plug);
-            return new string(dst.Select(x => (char)('A' + x)).ToArray());
+            int y = (x + pos) % 26;
+            y = Fwd[rotorIdx][y];
+            return (y - pos + 26) % 26;
         }
 
-        // ------------------------------------------------------------------
-        // Scoring
-        // ------------------------------------------------------------------
-        private static double IoC(int[] buf, int len)
+        private static int RotorInverse(int rotorIdx, int pos, int x)
         {
-            Span<int> cnt = stackalloc int[26];
-            for (int i = 0; i < len; i++) cnt[buf[i]]++;
-            double sum = 0;
-            for (int i = 0; i < 26; i++)
-                sum += cnt[i] * (cnt[i] - 1.0);
-            return len > 1 ? sum / (len * (len - 1.0)) : 0.0;
+            int y = (x + pos) % 26;
+            y = Inv[rotorIdx][y];
+            return (y - pos + 26) % 26;
         }
 
-        private static double NgramScore(int[] buf, int len)
+        private static double IndexOfCoincidence(int[] buf, int n)
         {
-            if (len < 3) return 0.0;
-            double s = 0;
-            for (int i = 0; i < len - 1; i++)
-                s += BigramLog[buf[i] * 26 + buf[i + 1]];
-            for (int i = 0; i < len - 2; i++)
-                s += TrigramLog[buf[i] * 676 + buf[i + 1] * 26 + buf[i + 2]];
+            if (n < 2) return 0.0;
+            int[] freq = new int[AlphabetSize];
+            for (int i = 0; i < n; i++) freq[buf[i]]++;
+            double sum = 0.0;
+            for (int i = 0; i < AlphabetSize; i++)
+                sum += (double)freq[i] * (freq[i] - 1);
+            return sum / (n * (n - 1.0));
+        }
+
+        private static double NgramScore(int[] buf, int n)
+        {
+            if (n < 2) return 0.0;
+            double s = 0.0;
+            for (int i = 0; i < n - 1; i++)
+                s += BigramLog[buf[i] * AlphabetSize + buf[i + 1]];
+            for (int i = 0; i < n - 2; i++)
+                s += TrigramLog[(buf[i] * AlphabetSize + buf[i + 1]) * AlphabetSize + buf[i + 2]];
             return s;
         }
 
-        // ------------------------------------------------------------------
-        // Steepest-ascent single-move plugboard search
-        // ------------------------------------------------------------------
-        private static void SteepestAscentIoc(
-            int[] src, int len, int[] buf,
-            int l, int m, int r, int sl, int sm, int sr,
-            int[] pb, int maxPairs)
+        private static string BufferToString(int[] buf, int n)
         {
-            var scratch = new int[26];
-            while (true)
-            {
-                double bestGain = 0;
-                int bestX = -1, bestY = -1;
-                bool isUnplug = false;
-
-                DecryptInto(src, 0, len, buf, l, m, r, sl, sm, sr, pb);
-                double baseScore = IoC(buf, len);
-                int currentPairs = CountPairs(pb);
-
-                // evaluate all connect moves
-                for (int x = 0; x < 26; x++)
-                {
-                    for (int y = x + 1; y < 26; y++)
-                    {
-                        if (pb[x] == y) continue; // already paired
-                        Array.Copy(pb, scratch, 26);
-                        // unplug existing partners if any
-                        if (scratch[x] != x) { int p = scratch[x]; scratch[x] = x; scratch[p] = p; }
-                        if (scratch[y] != y) { int p = scratch[y]; scratch[y] = y; scratch[p] = p; }
-                        // connect
-                        scratch[x] = y; scratch[y] = x;
-                        if (CountPairs(scratch) > maxPairs) continue;
-
-                        DecryptInto(src, 0, len, buf, l, m, r, sl, sm, sr, scratch);
-                        double sc = IoC(buf, len);
-                        double gain = sc - baseScore;
-                        if (gain > bestGain)
-                        {
-                            bestGain = gain;
-                            bestX = x; bestY = y;
-                            isUnplug = false;
-                        }
-                    }
-                }
-
-                // evaluate unplug moves
-                for (int x = 0; x < 26; x++)
-                {
-                    if (pb[x] <= x) continue;
-                    int y = pb[x];
-                    Array.Copy(pb, scratch, 26);
-                    scratch[x] = x; scratch[y] = y;
-                    DecryptInto(src, 0, len, buf, l, m, r, sl, sm, sr, scratch);
-                    double sc = IoC(buf, len);
-                    double gain = sc - baseScore;
-                    if (gain > bestGain)
-                    {
-                        bestGain = gain;
-                        bestX = x; bestY = y;
-                        isUnplug = true;
-                    }
-                }
-
-                if (bestGain < MinGainIoc) break;
-
-                if (isUnplug)
-                {
-                    int y = pb[bestX];
-                    pb[bestX] = bestX; pb[y] = y;
-                }
-                else
-                {
-                    if (pb[bestX] != bestX) { int p = pb[bestX]; pb[bestX] = bestX; pb[p] = p; }
-                    if (pb[bestY] != bestY) { int p = pb[bestY]; pb[bestY] = bestY; pb[p] = p; }
-                    pb[bestX] = bestY; pb[bestY] = bestX;
-                }
-            }
+            char[] chars = new char[n];
+            for (int i = 0; i < n; i++) chars[i] = (char)('A' + buf[i]);
+            return new string(chars);
         }
 
-        private static void SteepestAscentNgram(
-            int[] src, int len, int[] buf,
-            int l, int m, int r, int sl, int sm, int sr,
-            int[] pb, int maxPairs)
+        private static List<string> PlugToPairs(int[] plug)
         {
-            var scratch = new int[26];
-            while (true)
+            var pairs = new List<string>();
+            bool[] seen = new bool[AlphabetSize];
+            for (int i = 0; i < AlphabetSize; i++)
             {
-                double bestGain = 0;
-                int bestX = -1, bestY = -1;
-                bool isUnplug = false;
-
-                DecryptInto(src, 0, len, buf, l, m, r, sl, sm, sr, pb);
-                double baseScore = NgramScore(buf, len);
-
-                for (int x = 0; x < 26; x++)
+                if (seen[i]) continue;
+                int j = plug[i];
+                if (j > i)
                 {
-                    for (int y = x + 1; y < 26; y++)
-                    {
-                        if (pb[x] == y) continue;
-                        Array.Copy(pb, scratch, 26);
-                        if (scratch[x] != x) { int p = scratch[x]; scratch[x] = x; scratch[p] = p; }
-                        if (scratch[y] != y) { int p = scratch[y]; scratch[y] = y; scratch[p] = p; }
-                        scratch[x] = y; scratch[y] = x;
-                        if (CountPairs(scratch) > maxPairs) continue;
-
-                        DecryptInto(src, 0, len, buf, l, m, r, sl, sm, sr, scratch);
-                        double sc = NgramScore(buf, len);
-                        double gain = sc - baseScore;
-                        if (gain > bestGain)
-                        {
-                            bestGain = gain;
-                            bestX = x; bestY = y;
-                            isUnplug = false;
-                        }
-                    }
-                }
-
-                for (int x = 0; x < 26; x++)
-                {
-                    if (pb[x] <= x) continue;
-                    int y = pb[x];
-                    Array.Copy(pb, scratch, 26);
-                    scratch[x] = x; scratch[y] = y;
-                    DecryptInto(src, 0, len, buf, l, m, r, sl, sm, sr, scratch);
-                    double sc = NgramScore(buf, len);
-                    double gain = sc - baseScore;
-                    if (gain > bestGain)
-                    {
-                        bestGain = gain;
-                        bestX = x; bestY = y;
-                        isUnplug = true;
-                    }
-                }
-
-                if (bestGain < MinGainNgram) break;
-
-                if (isUnplug)
-                {
-                    int y = pb[bestX];
-                    pb[bestX] = bestX; pb[y] = y;
-                }
-                else
-                {
-                    if (pb[bestX] != bestX) { int p = pb[bestX]; pb[bestX] = bestX; pb[p] = p; }
-                    if (pb[bestY] != bestY) { int p = pb[bestY]; pb[bestY] = bestY; pb[p] = p; }
-                    pb[bestX] = bestY; pb[bestY] = bestX;
+                    pairs.Add(string.Concat((char)('A' + i), (char)('A' + j)));
+                    seen[i] = true;
+                    seen[j] = true;
                 }
             }
+            pairs.Sort(StringComparer.Ordinal);
+            return pairs;
         }
 
-        // ------------------------------------------------------------------
-        // Compound-move polish (Stage 4)
-        // ------------------------------------------------------------------
-        private static void CompoundPolish(
-            int[] src, int len, int[] buf,
-            int l, int m, int r, int sl, int sm, int sr,
-            int[] pb)
-        {
-            var scratch1 = new int[26];
-            var scratch2 = new int[26];
-
-            while (true)
-            {
-                DecryptInto(src, 0, len, buf, l, m, r, sl, sm, sr, pb);
-                double baseScore = NgramScore(buf, len);
-                double bestGain = 0;
-                int bestAx = -1, bestAy = -1, bestBx = -1, bestBy = -1;
-                bool bestAUnplug = false, bestBUnplug = false;
-
-                // Build list of candidate single moves
-                var moves = new List<(int x, int y, bool unplug)>(200);
-                for (int x = 0; x < 26; x++)
-                    for (int y = x + 1; y < 26; y++)
-                        if (pb[x] != y)
-                            moves.Add((x, y, false));
-                for (int x = 0; x < 26; x++)
-                    if (pb[x] > x)
-                        moves.Add((x, pb[x], true));
-
-                for (int i = 0; i < moves.Count; i++)
-                {
-                    var (ax, ay, aUnplug) = moves[i];
-                    Array.Copy(pb, scratch1, 26);
-                    ApplyMove(scratch1, ax, ay, aUnplug);
-                    if (CountPairs(scratch1) > MaxPairs) continue;
-
-                    for (int j = 0; j < moves.Count; j++)
-                    {
-                        if (i == j) continue;
-                        var (bx, by, bUnplug) = moves[j];
-                        Array.Copy(scratch1, scratch2, 26);
-                        // recompute the second move on the board after the first
-                        // (simple approach: try the same letter pair / unplug)
-                        if (bUnplug)
-                        {
-                            if (scratch2[bx] != by && scratch2[by] != bx) continue;
-                            ApplyMove(scratch2, bx, by, true);
-                        }
-                        else
-                        {
-                            ApplyMove(scratch2, bx, by, false);
-                        }
-                        if (CountPairs(scratch2) > MaxPairs) continue;
-
-                        DecryptInto(src, 0, len, buf, l, m, r, sl, sm, sr, scratch2);
-                        double sc = NgramScore(buf, len);
-                        double gain = sc - baseScore;
-                        if (gain > bestGain)
-                        {
-                            bestGain = gain;
-                            bestAx = ax; bestAy = ay; bestAUnplug = aUnplug;
-                            bestBx = bx; bestBy = by; bestBUnplug = bUnplug;
-                        }
-                    }
-                }
-
-                if (bestGain < MinGainNgram) break;
-
-                ApplyMove(pb, bestAx, bestAy, bestAUnplug);
-                ApplyMove(pb, bestBx, bestBy, bestBUnplug);
-            }
-        }
-
-        private static void ApplyMove(int[] pb, int x, int y, bool unplug)
-        {
-            if (unplug)
-            {
-                if (pb[x] == y)
-                {
-                    pb[x] = x; pb[y] = y;
-                }
-            }
-            else
-            {
-                if (pb[x] != x) { int p = pb[x]; pb[x] = x; pb[p] = p; }
-                if (pb[y] != y) { int p = pb[y]; pb[y] = y; pb[p] = p; }
-                pb[x] = y; pb[y] = x;
-            }
-        }
-
-        private static int CountPairs(int[] pb)
+        private static int CountPairs(int[] plug)
         {
             int c = 0;
-            for (int i = 0; i < 26; i++)
-                if (pb[i] > i) c++;
+            for (int i = 0; i < AlphabetSize; i++)
+                if (plug[i] > i) c++;
             return c;
         }
 
-        // ------------------------------------------------------------------
-        // Internal candidate structure
-        // ------------------------------------------------------------------
-        private sealed class Candidate
+        private static void ApplyMove(int[] plug, int a, int b)
         {
-            public int L, M, R;
-            public int SL, SM, SR;
-            public double Score;
-            public int[]? Plug;
+            // unplug current partners of a and b
+            int pa = plug[a];
+            int pb = plug[b];
+            if (pa != a) { plug[pa] = pa; plug[a] = a; }
+            if (pb != b) { plug[pb] = pb; plug[b] = b; }
+            if (a != b)
+            {
+                plug[a] = b;
+                plug[b] = a;
+            }
+        }
+
+        private static void ClimbIoc(int[] cipher, int left, int mid, int right, int[] plug, int[] scratch, int[] buf, int maxLen, int maxPairs, CancellationToken token)
+        {
+            int n = Math.Min(cipher.Length, maxLen);
+            while (true)
+            {
+                token.ThrowIfCancellationRequested();
+                DecryptInto(cipher, left, mid, right, plug, buf);
+                double baseScore = IndexOfCoincidence(buf, n);
+                double bestGain = 0.0;
+                int bestA = -1, bestB = -1;
+
+                int pairs = CountPairs(plug);
+                for (int a = 0; a < AlphabetSize; a++)
+                {
+                    for (int b = a + 1; b < AlphabetSize; b++)
+                    {
+                        Array.Copy(plug, scratch, AlphabetSize);
+                        ApplyMove(scratch, a, b);
+                        if (CountPairs(scratch) > maxPairs) continue;
+                        DecryptInto(cipher, left, mid, right, scratch, buf);
+                        double sc = IndexOfCoincidence(buf, n);
+                        double gain = sc - baseScore;
+                        if (gain > bestGain)
+                        {
+                            bestGain = gain;
+                            bestA = a;
+                            bestB = b;
+                        }
+                    }
+                    // also consider pure unplug of a if it is plugged
+                    if (plug[a] != a)
+                    {
+                        Array.Copy(plug, scratch, AlphabetSize);
+                        int partner = scratch[a];
+                        scratch[a] = a;
+                        scratch[partner] = partner;
+                        DecryptInto(cipher, left, mid, right, scratch, buf);
+                        double sc = IndexOfCoincidence(buf, n);
+                        double gain = sc - baseScore;
+                        if (gain > bestGain)
+                        {
+                            bestGain = gain;
+                            bestA = a;
+                            bestB = a; // sentinel for unplug
+                        }
+                    }
+                }
+
+                if (bestGain < MinGainIoc || bestA < 0) break;
+                if (bestA == bestB)
+                {
+                    int partner = plug[bestA];
+                    plug[bestA] = bestA;
+                    plug[partner] = partner;
+                }
+                else
+                {
+                    ApplyMove(plug, bestA, bestB);
+                }
+            }
+        }
+
+        private static void ClimbNgram(int[] cipher, int left, int mid, int right, int[] plug, int[] scratch, int[] buf, int maxPairs, CancellationToken token)
+        {
+            int n = cipher.Length;
+            while (true)
+            {
+                token.ThrowIfCancellationRequested();
+                DecryptInto(cipher, left, mid, right, plug, buf);
+                double baseScore = NgramScore(buf, n);
+                double bestGain = 0.0;
+                int bestA = -1, bestB = -1;
+
+                for (int a = 0; a < AlphabetSize; a++)
+                {
+                    for (int b = a + 1; b < AlphabetSize; b++)
+                    {
+                        Array.Copy(plug, scratch, AlphabetSize);
+                        ApplyMove(scratch, a, b);
+                        if (CountPairs(scratch) > maxPairs) continue;
+                        DecryptInto(cipher, left, mid, right, scratch, buf);
+                        double sc = NgramScore(buf, n);
+                        double gain = sc - baseScore;
+                        if (gain > bestGain)
+                        {
+                            bestGain = gain;
+                            bestA = a;
+                            bestB = b;
+                        }
+                    }
+                    if (plug[a] != a)
+                    {
+                        Array.Copy(plug, scratch, AlphabetSize);
+                        int partner = scratch[a];
+                        scratch[a] = a;
+                        scratch[partner] = partner;
+                        DecryptInto(cipher, left, mid, right, scratch, buf);
+                        double sc = NgramScore(buf, n);
+                        double gain = sc - baseScore;
+                        if (gain > bestGain)
+                        {
+                            bestGain = gain;
+                            bestA = a;
+                            bestB = a;
+                        }
+                    }
+                }
+
+                if (bestGain < MinGainNgram || bestA < 0) break;
+                if (bestA == bestB)
+                {
+                    int partner = plug[bestA];
+                    plug[bestA] = bestA;
+                    plug[partner] = partner;
+                }
+                else
+                {
+                    ApplyMove(plug, bestA, bestB);
+                }
+            }
+        }
+
+        private static void Polish(int[] cipher, int left, int mid, int right, int[] plug, int[] scratch, int[] buf, CancellationToken token)
+        {
+            int n = cipher.Length;
+            while (true)
+            {
+                token.ThrowIfCancellationRequested();
+                DecryptInto(cipher, left, mid, right, plug, buf);
+                double baseScore = NgramScore(buf, n);
+
+                // collect all legal single moves
+                var moves = new List<(int a, int b)>();
+                for (int a = 0; a < AlphabetSize; a++)
+                {
+                    for (int b = a + 1; b < AlphabetSize; b++)
+                    {
+                        Array.Copy(plug, scratch, AlphabetSize);
+                        ApplyMove(scratch, a, b);
+                        if (CountPairs(scratch) <= MaxPairs)
+                            moves.Add((a, b));
+                    }
+                    if (plug[a] != a)
+                        moves.Add((a, a));
+                }
+
+                double bestGain = 0.0;
+                int bestI = -1, bestJ = -1;
+
+                for (int i = 0; i < moves.Count; i++)
+                {
+                    var m1 = moves[i];
+                    Array.Copy(plug, scratch, AlphabetSize);
+                    if (m1.a == m1.b)
+                    {
+                        int p = scratch[m1.a];
+                        scratch[m1.a] = m1.a;
+                        scratch[p] = p;
+                    }
+                    else ApplyMove(scratch, m1.a, m1.b);
+
+                    // letters touched by first move
+                    bool[] touched = new bool[AlphabetSize];
+                    touched[m1.a] = true;
+                    if (m1.a != m1.b) touched[m1.b] = true;
+                    if (plug[m1.a] != m1.a) touched[plug[m1.a]] = true;
+                    if (m1.a != m1.b && plug[m1.b] != m1.b) touched[plug[m1.b]] = true;
+
+                    for (int j = 0; j < moves.Count; j++)
+                    {
+                        if (j == i) continue;
+                        var m2 = moves[j];
+                        if (!touched[m2.a] && (m2.a == m2.b || !touched[m2.b])) continue;
+
+                        int[] temp = (int[])scratch.Clone();
+                        if (m2.a == m2.b)
+                        {
+                            int p = temp[m2.a];
+                            temp[m2.a] = m2.a;
+                            temp[p] = p;
+                        }
+                        else ApplyMove(temp, m2.a, m2.b);
+
+                        if (CountPairs(temp) > MaxPairs) continue;
+                        DecryptInto(cipher, left, mid, right, temp, buf);
+                        double sc = NgramScore(buf, n);
+                        double gain = sc - baseScore;
+                        if (gain > bestGain)
+                        {
+                            bestGain = gain;
+                            bestI = i;
+                            bestJ = j;
+                        }
+                    }
+                }
+
+                if (bestGain < MinGainNgram || bestI < 0) break;
+
+                // apply the two moves
+                var first = moves[bestI];
+                if (first.a == first.b)
+                {
+                    int p = plug[first.a];
+                    plug[first.a] = first.a;
+                    plug[p] = p;
+                }
+                else ApplyMove(plug, first.a, first.b);
+
+                var second = moves[bestJ];
+                if (second.a == second.b)
+                {
+                    int p = plug[second.a];
+                    plug[second.a] = second.a;
+                    plug[p] = p;
+                }
+                else ApplyMove(plug, second.a, second.b);
+            }
+        }
+
+        public static string Encrypt(string plaintext, int leftR, int midR, int rightR, int startL, int startM, int startR, int[]? plug = null)
+        {
+            if (string.IsNullOrEmpty(plaintext)) return string.Empty;
+            int[] p = NormalizeCipher(plaintext);
+            if (p.Length == 0) return string.Empty;
+
+            int[] pl = plug ?? new int[AlphabetSize];
+            if (plug == null) IdentityPlug(pl);
+
+            int[] buf = new int[p.Length];
+            int posL = startL;
+            int posM = startM;
+            int posR = startR;
+
+            for (int i = 0; i < p.Length; i++)
+            {
+                if (posM == Notch[midR])
+                {
+                    posL = (posL + 1) % 26;
+                    posM = (posM + 1) % 26;
+                }
+                else if (posR == Notch[rightR])
+                {
+                    posM = (posM + 1) % 26;
+                }
+                posR = (posR + 1) % 26;
+
+                int x = pl[p[i]];
+                x = RotorForwardGeneric(rightR, posR, x);
+                x = RotorForwardGeneric(midR, posM, x);
+                x = RotorForwardGeneric(leftR, posL, x);
+                x = Reflector[x];
+                x = RotorInverseGeneric(leftR, posL, x);
+                x = RotorInverseGeneric(midR, posM, x);
+                x = RotorInverseGeneric(rightR, posR, x);
+                buf[i] = pl[x];
+            }
+            return BufferToString(buf, buf.Length);
+        }
+
+        private static int RotorForwardGeneric(int rotorIdx, int pos, int x)
+        {
+            int y = (x + pos) % 26;
+            y = Fwd[rotorIdx][y];
+            return (y - pos + 26) % 26;
+        }
+
+        private static int RotorInverseGeneric(int rotorIdx, int pos, int x)
+        {
+            int y = (x + pos) % 26;
+            y = Inv[rotorIdx][y];
+            return (y - pos + 26) % 26;
         }
     }
 }
