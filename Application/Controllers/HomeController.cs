@@ -251,4 +251,8 @@ namespace ArhivaConvertoarelor.Controllers
         string? Rotor3,
         List<string>? PlugboardPairs
     );
+
+    public record GeminiDecryptRequest(
+        string? Ciphertext
+    );
 }
