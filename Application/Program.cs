@@ -7,7 +7,8 @@ var builder = WebApplication.CreateBuilder(args);
 // Add services to the container.
 builder.Services.AddControllersWithViews();
 builder.Services.AddSingleton<IEnigmaSimService, EnigmaSimService>();
-builder.Services.AddSingleton<IEnigmaPredictGeminiService, EnigmaPredictGeminiService>();
+builder.Services.AddSingleton<IEnigmaPredictClaudeService, EnigmaPredictClaudeService>();
+builder.Services.AddSingleton<IEnigmaPredictChatGPTService, EnigmaPredictChatGPTService>();
 
 var app = builder.Build();
 
