@@ -1,4 +1,5 @@
 using EnigmaLogic.Models;
+using EnigmaLogic.Models.ChatGpt;
 using EnigmaLogic.Services;
 using EnigmaLogic.Services.Abstractions;
 using EnigmaLogic.Services.Cryptography;
@@ -10,7 +11,10 @@ namespace ArhivaConvertoarelor.Controllers
     {
         private static readonly TimeSpan CrackTimeout = TimeSpan.FromSeconds(60);
 
+        private static readonly TimeSpan ChatGptCrackTimeout = TimeSpan.FromSeconds(60);
+
         private readonly IEnigmaSimService _enigmaService;
+        private readonly IEnigmaPredictChatGPTService _chatGptPredictService;
         private readonly IEnigmaPredictClaudeService _claudePredictService;
         private readonly IEnigmaPredictGrokService _grokPredictService;
 
@@ -20,6 +24,7 @@ namespace ArhivaConvertoarelor.Controllers
             IEnigmaPredictGrokService grokPredictService)
         {
             _enigmaService = enigmaService;
+            _chatGptPredictService = chatGptPredictService;
             _claudePredictService = claudePredictService;
             _grokPredictService = grokPredictService;
         }
@@ -215,6 +220,42 @@ namespace ArhivaConvertoarelor.Controllers
                 var machine = new EnigmaSimService();
                 machine.Configure(settings, RandomSettings: false);
                 return Json(new { plaintext = machine.Process(request.Ciphertext ?? string.Empty) });
+            }
+            catch (ArgumentException ex)
+            {
+                return BadRequest(new { error = ex.Message });
+            }
+        }
+
+        /// <summary>Decrypts with a known key using the ChatGPT simulation engine.</summary>
+        [HttpPost]
+        public IActionResult DecryptChatGPTWithKey([FromBody] DecryptWithKeyRequest request)
+        {
+            try
+            {
+                if (string.IsNullOrWhiteSpace(request.Rotor1) ||
+                    string.IsNullOrWhiteSpace(request.Rotor2) ||
+                    string.IsNullOrWhiteSpace(request.Rotor3))
+                {
+                    return BadRequest(new { error = "Choose a letter for all three rotors." });
+                }
+
+                if (request.Ciphertext is null || !request.Ciphertext.Any(char.IsAsciiLetter))
+                {
+                    return BadRequest(new { error = "The ciphertext must contain letters A-Z." });
+                }
+
+                var settings = new EnigmaSettings(
+                    char.ToUpperInvariant(request.Rotor1.Trim()[0]),
+                    char.ToUpperInvariant(request.Rotor2.Trim()[0]),
+                    char.ToUpperInvariant(request.Rotor3.Trim()[0]),
+                    request.PlugboardPairs ?? []);
+
+                EnigmaOutput output = _chatGptPredictService.Simulate(
+                    request.Ciphertext ?? string.Empty,
+                    settings);
+
+                return Json(new { plaintext = output.OutputText });
             }
             catch (ArgumentException ex)
             {
