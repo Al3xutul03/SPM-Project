@@ -9,22 +9,24 @@ namespace ArhivaConvertoarelor.Controllers
 {
     public class HomeController : Controller
     {
-        private static readonly TimeSpan ClaudeCrackTimeout = TimeSpan.FromSeconds(60);
+        private static readonly TimeSpan CrackTimeout = TimeSpan.FromSeconds(60);
 
         private static readonly TimeSpan ChatGptCrackTimeout = TimeSpan.FromSeconds(60);
 
         private readonly IEnigmaSimService _enigmaService;
         private readonly IEnigmaPredictChatGPTService _chatGptPredictService;
         private readonly IEnigmaPredictClaudeService _claudePredictService;
+        private readonly IEnigmaPredictGrokService _grokPredictService;
 
         public HomeController(
             IEnigmaSimService enigmaService,
-            IEnigmaPredictChatGPTService chatGptPredictService,
-            IEnigmaPredictClaudeService claudePredictService)
+            IEnigmaPredictClaudeService claudePredictService,
+            IEnigmaPredictGrokService grokPredictService)
         {
             _enigmaService = enigmaService;
             _chatGptPredictService = chatGptPredictService;
             _claudePredictService = claudePredictService;
+            _grokPredictService = grokPredictService;
         }
 
         public IActionResult Index()
@@ -93,14 +95,12 @@ namespace ArhivaConvertoarelor.Controllers
         public async Task<IActionResult> DecryptClaude([FromBody] DecryptRequest request)
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(HttpContext.RequestAborted);
-            timeout.CancelAfter(ClaudeCrackTimeout);
+            timeout.CancelAfter(CrackTimeout);
 
             try
             {
                 EnigmaSettings settings = await _claudePredictService.CrackAsync(request.Ciphertext ?? string.Empty, timeout.Token);
 
-                // Enigma is reciprocal: enciphering the ciphertext with the recovered key yields the plaintext.
-                // A fresh simulator keeps the shared singleton used by Convert untouched.
                 var machine = new EnigmaSimService();
                 machine.Configure(settings, RandomSettings: false);
                 string plaintext = machine.Process(request.Ciphertext);
@@ -116,7 +116,7 @@ namespace ArhivaConvertoarelor.Controllers
             }
             catch (OperationCanceledException)
             {
-                return BadRequest(new { error = "Decryption took too long and was stopped." });
+                return BadRequest(new { error = "Claude decryption took too long and was stopped." });
             }
             catch (ArgumentException ex)
             {
@@ -124,45 +124,6 @@ namespace ArhivaConvertoarelor.Controllers
             }
         }
 
-        [HttpPost]
-        public async Task<IActionResult> DecryptChatGPT([FromBody] DecryptRequest request)
-        {
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(HttpContext.RequestAborted);
-            timeout.CancelAfter(ChatGptCrackTimeout);
-
-            try
-            {
-                EnigmaCrackResult crackResult = await _chatGptPredictService.CrackAsync(
-                    request.Ciphertext ?? string.Empty,
-                    cancellationToken: timeout.Token);
-
-                return Json(new
-                {
-                    plaintext = crackResult.Plaintext,
-                    rotor1 = crackResult.Settings.Rotor1.ToString(),
-                    rotor2 = crackResult.Settings.Rotor2.ToString(),
-                    rotor3 = crackResult.Settings.Rotor3.ToString(),
-                    plugboardPairs = crackResult.Settings.PlugboardPairs,
-                    leftRotor = crackResult.LeftRotor.ToString(),
-                    middleRotor = crackResult.MiddleRotor.ToString(),
-                    rightRotor = crackResult.RightRotor.ToString(),
-                    fitnessScore = crackResult.FitnessScore,
-                    indexOfCoincidence = crackResult.IndexOfCoincidence,
-                    evaluatedCandidates = crackResult.EvaluatedCandidates,
-                    executionTimeMs = crackResult.ExecutionTime.TotalMilliseconds
-                });
-            }
-            catch (OperationCanceledException)
-            {
-                return BadRequest(new { error = "Decryption took too long and was stopped." });
-            }
-            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
-            {
-                return BadRequest(new { error = ex.Message });
-            }
-        }
-
-        /// <summary>Decrypts with a known key, e.g. one recovered earlier from a longer message.</summary>
         [HttpPost]
         public IActionResult DecryptClaudeWithKey([FromBody] DecryptWithKeyRequest request)
         {
@@ -175,7 +136,76 @@ namespace ArhivaConvertoarelor.Controllers
                     return BadRequest(new { error = "Choose a letter for all three rotors." });
                 }
 
-                // EnigmaSimService.Process would substitute a random sample for empty input.
+                if (request.Ciphertext is null || !request.Ciphertext.Any(char.IsAsciiLetter))
+                {
+                    return BadRequest(new { error = "The ciphertext must contain letters A-Z." });
+                }
+
+                var settings = new EnigmaSettings(
+                    char.ToUpperInvariant(request.Rotor1.Trim()[0]),
+                    char.ToUpperInvariant(request.Rotor2.Trim()[0]),
+                    char.ToUpperInvariant(request.Rotor3.Trim()[0]),
+                    request.PlugboardPairs ?? []);
+
+                var machine = new EnigmaSimService();
+                machine.Configure(settings, RandomSettings: false);
+                return Json(new { plaintext = machine.Process(request.Ciphertext ?? string.Empty) });
+            }
+            catch (ArgumentException ex)
+            {
+                return BadRequest(new { error = ex.Message });
+            }
+        }
+
+        // ==========================================
+        // METODE NOI ADĂUGATE PENTRU GROK
+        // ==========================================
+
+        [HttpPost]
+        public async Task<IActionResult> DecryptGrok([FromBody] DecryptRequest request)
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(HttpContext.RequestAborted);
+            timeout.CancelAfter(CrackTimeout);
+
+            try
+            {
+                EnigmaSettings settings = await _grokPredictService.CrackAsync(request.Ciphertext ?? string.Empty, timeout.Token);
+
+                var machine = new EnigmaSimService();
+                machine.Configure(settings, RandomSettings: false);
+                string plaintext = machine.Process(request.Ciphertext);
+
+                return Json(new
+                {
+                    plaintext,
+                    rotor1 = settings.Rotor1.ToString(),
+                    rotor2 = settings.Rotor2.ToString(),
+                    rotor3 = settings.Rotor3.ToString(),
+                    plugboardPairs = settings.PlugboardPairs
+                });
+            }
+            catch (OperationCanceledException)
+            {
+                return BadRequest(new { error = "Grok decryption took too long and was stopped." });
+            }
+            catch (ArgumentException ex)
+            {
+                return BadRequest(new { error = ex.Message });
+            }
+        }
+
+        [HttpPost]
+        public IActionResult DecryptGrokWithKey([FromBody] DecryptWithKeyRequest request)
+        {
+            try
+            {
+                if (string.IsNullOrWhiteSpace(request.Rotor1) ||
+                    string.IsNullOrWhiteSpace(request.Rotor2) ||
+                    string.IsNullOrWhiteSpace(request.Rotor3))
+                {
+                    return BadRequest(new { error = "Choose a letter for all three rotors." });
+                }
+
                 if (request.Ciphertext is null || !request.Ciphertext.Any(char.IsAsciiLetter))
                 {
                     return BadRequest(new { error = "The ciphertext must contain letters A-Z." });
