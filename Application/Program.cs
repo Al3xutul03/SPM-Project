@@ -11,6 +11,7 @@ builder.Services.AddSingleton<IEnigmaSimServiceDeepSeek, EnigmaSimServiceDeepSee
 builder.Services.AddSingleton<IEnigmaPredictServiceDeepSeek, EnigmaPredictServiceDeepSeek>();
 builder.Services.AddSingleton<IEnigmaPredictClaudeService, EnigmaPredictClaudeService>();
 builder.Services.AddSingleton<IEnigmaPredictChatGPTService, EnigmaPredictChatGPTService>();
+builder.Services.AddScoped<IEnigmaPredictGrokService, EnigmaPredictGrokService>();
 
 var app = builder.Build();
 
