@@ -20,6 +20,7 @@ namespace ArhivaConvertoarelor.Controllers
 
         public HomeController(
             IEnigmaSimService enigmaService,
+            IEnigmaPredictChatGPTService chatGptPredictService,
             IEnigmaPredictClaudeService claudePredictService,
             IEnigmaPredictGrokService grokPredictService)
         {
