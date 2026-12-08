@@ -127,6 +127,46 @@ namespace ArhivaConvertoarelor.Controllers
         }
 
         [HttpPost]
+        public async Task<IActionResult> DecryptChatGPT([FromBody] DecryptRequest request)
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(HttpContext.RequestAborted);
+            timeout.CancelAfter(ChatGptCrackTimeout);
+
+            try
+            {
+                var stopwatch = Stopwatch.StartNew();
+                EnigmaCrackResult crackResult = await _chatGptPredictService.CrackAsync(
+                    request.Ciphertext ?? string.Empty,
+                    timeout.Token);
+                stopwatch.Stop();
+
+                return Json(new
+                {
+                    plaintext = crackResult.Plaintext,
+                    rotor1 = crackResult.Settings.Rotor1.ToString(),
+                    rotor2 = crackResult.Settings.Rotor2.ToString(),
+                    rotor3 = crackResult.Settings.Rotor3.ToString(),
+                    plugboardPairs = crackResult.Settings.PlugboardPairs,
+                    success = crackResult.Success,
+                    fitnessScore = crackResult.Fitness,
+                    indexOfCoincidence = crackResult.IndexOfCoincidence,
+                    iterations = crackResult.Iterations,
+                    converged = crackResult.Converged,
+                    executionTimeMs = stopwatch.Elapsed.TotalMilliseconds
+                });
+            }
+            catch (OperationCanceledException)
+            {
+                return BadRequest(new { error = "Decryption took too long and was stopped." });
+            }
+            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+            {
+                return BadRequest(new { error = ex.Message });
+            }
+        }
+
+        /// <summary>Decrypts with a known key, e.g. one recovered earlier from a longer message.</summary>
+        [HttpPost]
         public IActionResult DecryptClaudeWithKey([FromBody] DecryptWithKeyRequest request)
         {
             try
@@ -171,11 +211,7 @@ namespace ArhivaConvertoarelor.Controllers
 
             try
             {
-                var stopwatch = Stopwatch.StartNew();
-                EnigmaCrackResult crackResult = await _chatGptPredictService.CrackAsync(
-                    request.Ciphertext ?? string.Empty,
-                    timeout.Token);
-                stopwatch.Stop();
+                EnigmaSettings settings = await _grokPredictService.CrackAsync(request.Ciphertext ?? string.Empty, timeout.Token);
 
                 var machine = new EnigmaSimService();
                 machine.Configure(settings, RandomSettings: false);
@@ -183,17 +219,11 @@ namespace ArhivaConvertoarelor.Controllers
 
                 return Json(new
                 {
-                    plaintext = crackResult.Plaintext,
-                    rotor1 = crackResult.Settings.Rotor1.ToString(),
-                    rotor2 = crackResult.Settings.Rotor2.ToString(),
-                    rotor3 = crackResult.Settings.Rotor3.ToString(),
-                    plugboardPairs = crackResult.Settings.PlugboardPairs,
-                    success = crackResult.Success,
-                    fitnessScore = crackResult.Fitness,
-                    indexOfCoincidence = crackResult.IndexOfCoincidence,
-                    iterations = crackResult.Iterations,
-                    converged = crackResult.Converged,
-                    executionTimeMs = stopwatch.Elapsed.TotalMilliseconds
+                    plaintext,
+                    rotor1 = settings.Rotor1.ToString(),
+                    rotor2 = settings.Rotor2.ToString(),
+                    rotor3 = settings.Rotor3.ToString(),
+                    plugboardPairs = settings.PlugboardPairs
                 });
             }
             catch (OperationCanceledException)
