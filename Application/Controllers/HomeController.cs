@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using EnigmaLogic.Models;
 using EnigmaLogic.Models.ChatGpt;
 using EnigmaLogic.Services;
@@ -11,7 +12,7 @@ namespace ArhivaConvertoarelor.Controllers
     {
         private static readonly TimeSpan CrackTimeout = TimeSpan.FromSeconds(60);
 
-        private static readonly TimeSpan ChatGptCrackTimeout = TimeSpan.FromSeconds(60);
+        private static readonly TimeSpan ChatGptCrackTimeout = TimeSpan.FromMinutes(3);
 
         private readonly IEnigmaSimService _enigmaService;
         private readonly IEnigmaPredictChatGPTService _chatGptPredictService;
@@ -170,7 +171,11 @@ namespace ArhivaConvertoarelor.Controllers
 
             try
             {
-                EnigmaSettings settings = await _grokPredictService.CrackAsync(request.Ciphertext ?? string.Empty, timeout.Token);
+                var stopwatch = Stopwatch.StartNew();
+                EnigmaCrackResult crackResult = await _chatGptPredictService.CrackAsync(
+                    request.Ciphertext ?? string.Empty,
+                    timeout.Token);
+                stopwatch.Stop();
 
                 var machine = new EnigmaSimService();
                 machine.Configure(settings, RandomSettings: false);
@@ -178,11 +183,17 @@ namespace ArhivaConvertoarelor.Controllers
 
                 return Json(new
                 {
-                    plaintext,
-                    rotor1 = settings.Rotor1.ToString(),
-                    rotor2 = settings.Rotor2.ToString(),
-                    rotor3 = settings.Rotor3.ToString(),
-                    plugboardPairs = settings.PlugboardPairs
+                    plaintext = crackResult.Plaintext,
+                    rotor1 = crackResult.Settings.Rotor1.ToString(),
+                    rotor2 = crackResult.Settings.Rotor2.ToString(),
+                    rotor3 = crackResult.Settings.Rotor3.ToString(),
+                    plugboardPairs = crackResult.Settings.PlugboardPairs,
+                    success = crackResult.Success,
+                    fitnessScore = crackResult.Fitness,
+                    indexOfCoincidence = crackResult.IndexOfCoincidence,
+                    iterations = crackResult.Iterations,
+                    converged = crackResult.Converged,
+                    executionTimeMs = stopwatch.Elapsed.TotalMilliseconds
                 });
             }
             catch (OperationCanceledException)
@@ -228,7 +239,7 @@ namespace ArhivaConvertoarelor.Controllers
             }
         }
 
-        /// <summary>Decrypts with a known key using the ChatGPT simulation engine.</summary>
+        /// <summary>Decrypts with a known key, e.g. one recovered earlier by ChatGPT.</summary>
         [HttpPost]
         public IActionResult DecryptChatGPTWithKey([FromBody] DecryptWithKeyRequest request)
         {
@@ -252,11 +263,9 @@ namespace ArhivaConvertoarelor.Controllers
                     char.ToUpperInvariant(request.Rotor3.Trim()[0]),
                     request.PlugboardPairs ?? []);
 
-                EnigmaOutput output = _chatGptPredictService.Simulate(
-                    request.Ciphertext ?? string.Empty,
-                    settings);
-
-                return Json(new { plaintext = output.OutputText });
+                var machine = new EnigmaSimService();
+                machine.Configure(settings, RandomSettings: false);
+                return Json(new { plaintext = machine.Process(request.Ciphertext ?? string.Empty) });
             }
             catch (ArgumentException ex)
             {

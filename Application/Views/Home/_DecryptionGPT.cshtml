@@ -131,6 +131,10 @@
         $plugs.on('change', function () {
             var from = $(this).data('letter');
             var to = $(this).val();
+            if (to === from) {
+                $(this).val('');
+                to = '';
+            }
             $plugs.each(function () {
                 if ($(this).val() === from && $(this).data('letter') !== to) $(this).val('');
             });
@@ -164,11 +168,17 @@
                     $output.val(result.plaintext);
                     writeKey(result);
                     saveKey();
-                    var extra = result.leftRotor
-                        ? ('Order: ' + result.leftRotor + '-' + result.middleRotor + '-' + result.rightRotor +
-                           ', IC: ' + Number(result.indexOfCoincidence || 0).toFixed(4))
-                        : '';
-                    $status.text('Found key — ' + describe(readKey(), extra));
+                    var parts = [];
+                    if (result.indexOfCoincidence !== undefined) {
+                        parts.push('IC: ' + Number(result.indexOfCoincidence).toFixed(4));
+                    }
+                    if (result.fitnessScore !== undefined) {
+                        parts.push('Fitness: ' + Number(result.fitnessScore).toFixed(2));
+                    }
+                    if (result.iterations !== undefined) {
+                        parts.push('Iterations: ' + result.iterations);
+                    }
+                    $status.text('Found key — ' + describe(readKey(), parts.join(', ')));
                 },
                 error: function (xhr) { showError(xhr, 'Decryption failed.'); },
                 complete: function () { $button.prop('disabled', false).text('DECODE'); }
