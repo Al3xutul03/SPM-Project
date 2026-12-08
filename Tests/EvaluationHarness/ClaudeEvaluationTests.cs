@@ -209,7 +209,7 @@ public class ClaudeEvaluationTests
     /// Messages long enough for a ciphertext-only attack (240–620 letters), in German and English,
     /// with 0 to 10 plugboard pairs. The texts are original and not part of the service's training corpus.
     /// </summary>
-    private static IReadOnlyList<GroundTruthCase> CreateLongMessageSuite()
+    internal static IReadOnlyList<GroundTruthCase> CreateLongMessageSuite()
     {
         const string germanReport =
             "Am fruehen Morgen erreichte die Spaehgruppe das verlassene Gehoeft am Waldrand und meldete keine Bewegung " +
