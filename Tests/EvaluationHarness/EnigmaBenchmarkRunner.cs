@@ -96,22 +96,76 @@ public sealed class EnigmaBenchmarkRunner
             RunDetails: runDetails
         );
     }
+    public static TimeSpan PerMessageTimeout { get; set; } = TimeSpan.FromSeconds(300);
 
-    /// <summary>
-    /// Evaluates a single ground-truth test case and returns DSR outcome, CER, State Reconstruction Accuracy,
-    /// Execution Time, and Memory consumption.
-    /// </summary>
+    private static readonly object CsvLock = new();
+
+    public static string CsvPath { get; set; } =
+        Environment.GetEnvironmentVariable("BENCHMARK_CSV")
+        ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "enigma_benchmark.csv");
+
     public static async Task<SingleRunMetrics> EvaluateSingleCaseAsync(
         IEnigmaCrackCandidate candidate,
         GroundTruthCase testCase,
         CancellationToken cancellationToken = default)
     {
+        SingleRunMetrics m = await EvaluateSingleCaseCoreAsync(candidate, testCase, cancellationToken).ConfigureAwait(false);
+
+        var inv = System.Globalization.CultureInfo.InvariantCulture;
+        string row = string.Join(",",
+            DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", inv),
+            Environment.GetEnvironmentVariable("BENCHMARK_RUN") ?? "",
+            candidate.ModelName,
+            testCase.Id,
+            m.IsExactMatch ? "1" : "0",
+            m.CharacterErrorRate.ToString("F4", inv),
+            m.StateAccuracy.RotorPositionAccuracy.ToString("F4", inv),
+            m.StateAccuracy.PlugboardPairAccuracy.ToString("F4", inv),
+            m.StateAccuracy.OverallStateAccuracy.ToString("F4", inv),
+            m.ExecutionTime.TotalSeconds.ToString("F2", inv),
+            (m.AllocatedBytes / 1024.0 / 1024.0).ToString("F1", inv),
+            "\"" + (m.ErrorMessage ?? "").Replace("\"", "'") + "\"");
+
+        lock (CsvLock)
+        {
+            if (!File.Exists(CsvPath))
+                File.AppendAllText(CsvPath, "Timestamp,Run,Model,Case,Exact,CER,RotorPosAcc,PlugPairAcc,OverallStateAcc,TimeSec,AllocMB,Error" + Environment.NewLine);
+            File.AppendAllText(CsvPath, row + Environment.NewLine);
+        }
+
+        return m;
+    }
+    /// <summary>
+    /// Evaluates a single ground-truth test case and returns DSR outcome, CER, State Reconstruction Accuracy,
+    /// Execution Time, and Memory consumption.
+    /// </summary>
+    private static async Task<SingleRunMetrics> EvaluateSingleCaseCoreAsync(
+     IEnigmaCrackCandidate candidate,
+        GroundTruthCase testCase,
+        CancellationToken cancellationToken = default)
+    {
         try
         {
-            var (prediction, elapsed, allocatedBytes, workingSetDelta) =
-                await EvaluationMetricsCalculator.MeasureExecutionEfficiencyAsync(
-                    () => candidate.CrackAsync(testCase.Ciphertext, cancellationToken))
-                .ConfigureAwait(false);
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeoutCts.CancelAfter(PerMessageTimeout);
+
+            var measureTask = EvaluationMetricsCalculator.MeasureExecutionEfficiencyAsync(
+                () => candidate.CrackAsync(testCase.Ciphertext, timeoutCts.Token));
+
+            if (await Task.WhenAny(measureTask, Task.Delay(PerMessageTimeout)).ConfigureAwait(false) != measureTask)
+            {
+                return new SingleRunMetrics(
+                    CaseId: testCase.Id,
+                    IsExactMatch: false,
+                    CharacterErrorRate: 1.0,
+                    StateAccuracy: new StateReconstructionBreakdown(0, 0, 0, 0, 0, 0),
+                    ExecutionTime: PerMessageTimeout,
+                    AllocatedBytes: 0,
+                    PeakWorkingSetDeltaBytes: 0,
+                    ErrorMessage: "Timeout");
+            }
+
+            var (prediction, elapsed, allocatedBytes, workingSetDelta) = await measureTask.ConfigureAwait(false);
 
             bool exactMatch = EvaluationMetricsCalculator.IsExactPlaintextMatch(
                 testCase.Plaintext,
